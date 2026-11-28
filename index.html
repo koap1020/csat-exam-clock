@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>아날로그 시계 (1:10:00 시작 / 손두께 업)</title>
+<style>
+  :root { --size: 320px; }
+  * { box-sizing: border-box; }
+  body{
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Apple SD Gothic Neo, "Noto Sans KR", Arial, sans-serif;
+    display:flex; min-height:100vh; align-items:center; justify-content:center;
+    background:#f6f6f6; margin:0; padding:24px;
+  }
+  .app{
+    background:#fff; border:1px solid #e5e7eb; border-radius:16px; padding:28px 28px 26px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.06);
+    width: min(92vw, 440px); text-align:center;
+  }
+  canvas{ width:var(--size); height:var(--size); max-width:100%; display:block; margin:0 auto; }
+  .timer{
+    font-variant-numeric: tabular-nums;
+    font-size: 30px; margin: 16px 0 18px; letter-spacing:.5px;
+  }
+  .controls{ display:flex; gap:14px; justify-content:center; }
+  .icon-btn{
+    width:64px; height:64px; border-radius:999px; border:0; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center;
+    background:#111827; color:#fff; font-size:30px; line-height:1;
+    box-shadow: 0 4px 14px rgba(0,0,0,.15); transition: transform .12s ease;
+  }
+  .icon-btn:active{ transform: translateY(1px); }
+  .icon-btn.reset{ background:#e5e7eb; color:#111827; }
+  .sr-only{ position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+  .end-time { font-size:18px; margin-bottom:10px; color:#000; font-weight:900; }
+</style>
+</head>
+<body>
+  <div class="app">
+    <canvas id="clock" width="640" height="640" aria-label="아날로그 시계"></canvas>
+    <div class="end-time">3교시 종료 시각: 2시 20분</div>
+    <div class="timer" id="counter">00:00:00</div>
+    <div class="controls">
+      <button id="toggleBtn" class="icon-btn" aria-label="시작">
+        ▶
+        <span class="sr-only">시작/일시정지</span>
+      </button>
+      <button id="resetBtn" class="icon-btn reset" aria-label="리셋">
+        ↺
+        <span class="sr-only">리셋</span>
+      </button>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const START_AT = { h: 1, m: 10, s: 0 }; // 1:10:00에서 시작
+  let running = false;
+  let startPerf = 0;
+  let carriedElapsed = 0;
+  let lastDisplayedSec = -1;
+
+  const counterEl = document.getElementById('counter');
+  const toggleBtn = document.getElementById('toggleBtn');
+  const resetBtn  = document.getElementById('resetBtn');
+
+  const canvas = document.getElementById('clock');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W/2, cy = H/2;
+  const R = Math.min(W, H) * 0.42;
+
+  // 색상
+  const bezelColor  = '#1e3a8a';
+  const dialColor   = '#ffffff';
+  const marksColor  = '#1f2937';
+  const hourColor   = '#111827';
+  const minuteColor = '#1e3a8a';
+  const secondColor = '#ef4444';
+
+  const pad2 = n => String(n).padStart(2,'0');
+  const formatHMS = (ms) => {
+    const total = Math.max(0, Math.floor(ms/1000));
+    const h = Math.floor(total/3600);
+    const m = Math.floor((total%3600)/60);
+    const s = total%60;
+    return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+  };
+
+  function getAnglesFromElapsed(elapsedMs){
+    const totalSec = START_AT.h*3600 + START_AT.m*60 + START_AT.s + Math.floor(elapsedMs/1000);
+    const m = Math.floor(totalSec/60) % 60;
+    const h = Math.floor(totalSec/3600) % 12;
+    const secFrac  = (elapsedMs/1000) % 60;
+    const secAngle = (Math.PI/30) * secFrac;
+    const minAngle = (Math.PI/30) * (m + (secFrac/60));
+    const hourAngle= (Math.PI/6)  * (h + (m/60) + (secFrac/3600));
+    return { secAngle, minAngle, hourAngle };
+  }
+
+  function drawDial(){
+    ctx.clearRect(0,0,W,H);
+
+    // 베젤
+    ctx.beginPath();
+    ctx.arc(cx, cy, R + 6, 0, Math.PI*2);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = bezelColor;
+    ctx.stroke();
+    ctx.fillStyle = dialColor;
+    ctx.fill();
+
+    // 눈금
+    for (let i=0; i<60; i++){
+      const a = (Math.PI/30) * i;
+      const outer = R - 2;
+      const inner = i%5===0 ? R-18 : R-10;
+      ctx.beginPath();
+      ctx.moveTo(cx + inner*Math.sin(a), cy - inner*Math.cos(a));
+      ctx.lineTo(cx + outer*Math.sin(a), cy - outer*Math.cos(a));
+      ctx.lineWidth = (i%5===0)? 4 : 2;
+      ctx.strokeStyle = marksColor;
+      ctx.stroke();
+    }
+
+    // 숫자
+    ctx.fillStyle = marksColor;
+    ctx.font = `bold ${R*0.20}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for(let n=1; n<=12; n++){
+      const a = (Math.PI/6) * n;
+      const r = R - 42;
+      ctx.fillText(String(n), cx + r*Math.sin(a), cy - r*Math.cos(a));
+    }
+  }
+
+  const rot = (a) => a - Math.PI/2;
+
+  function drawHand(angle, length, width, color){
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot(angle));
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(length, 0);
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCenter(){
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5, 0, Math.PI*2);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+  }
+
+  function render(now){
+    const elapsed = running ? carriedElapsed + (now - startPerf) : carriedElapsed;
+    drawDial();
+    const { secAngle, minAngle, hourAngle } = getAnglesFromElapsed(elapsed);
+
+    // 두께만 변경
+    drawHand(hourAngle,  R*0.55, 12, hourColor);   // 시침
+    drawHand(minAngle,  R*0.78,  7, minuteColor);  // 분침
+    drawHand(secAngle,  R*0.80,  3, secondColor);  // 초침
+    drawCenter();
+
+    const wholeSec = Math.floor(elapsed/1000);
+    if (wholeSec !== lastDisplayedSec){
+      counterEl.textContent = formatHMS(elapsed);
+      lastDisplayedSec = wholeSec;
+    }
+    requestAnimationFrame(render);
+  }
+
+  // 컨트롤
+  toggleBtn.addEventListener('click', () => {
+    if (running){
+      carriedElapsed += performance.now() - startPerf;
+      running = false;
+      toggleBtn.textContent = '▶';
+      toggleBtn.setAttribute('aria-label', '시작');
+    } else {
+      running = true;
+      startPerf = performance.now();
+      toggleBtn.textContent = '⏸';
+      toggleBtn.setAttribute('aria-label', '일시정지');
+    }
+  });
+  resetBtn.addEventListener('click', () => {
+    running = false;
+    carriedElapsed = 0;
+    lastDisplayedSec = -1;
+    counterEl.textContent = '00:00:00';
+    toggleBtn.textContent = '▶';
+    toggleBtn.setAttribute('aria-label', '시작');
+  });
+
+  counterEl.textContent = '00:00:00';
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
